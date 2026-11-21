@@ -1,5 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Amazon Elastic Compute Cloud (EC2) Template
+Description: Amazon Elastic Compute Cloud (EC2) Template 
+#added parameters
+#added EBS Storage
+#Revision 1.0002
+#11/21/2026
 Parameters:
   LatestAmiId:
     Type : "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"
@@ -14,3 +18,9 @@ Resources:
       NetworkInterfaces:
         - AssociatePublicIpAddress: "true"
           DeviceIndex: "0"
+      BlockDeviceMappings:
+           - DeviceName: /dev/sdm
+             Ebs:
+               VolumeType: gp2
+               DeleteOnTermination: false
+               VolumeSize: 20
