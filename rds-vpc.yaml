@@ -1,0 +1,73 @@
+# Template made by Gemini for a working VPC
+# Version 1.0001: Changes made --> Gemini added comments explaining resources and more
+# Date 12/5/2026
+
+# CloudFormation template format version and high-level summary
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Creates a VPC named VPC-studentID spanning three Availability Zones in the us-west-2 region.
+
+# Input parameters to customize resource naming at deployment time
+Parameters:
+  StudentID:
+    Type: String
+    Default: studentID
+    Description: Enter your student ID to format the VPC name as VPC-studentID.
+
+# AWS infrastructure resources to be provisioned by this stack
+Resources:
+  # Primary Virtual Private Cloud (VPC) providing an isolated network environment
+  LabVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16 # Allocates 65,536 private IPv4 addresses for the VPC
+      EnableDnsSupport: true # Enables Amazon-provided DNS resolution within the VPC
+      EnableDnsHostnames: true # Assigns public DNS hostnames to instances with public IPs
+      Tags:
+        - Key: Name
+          Value: !Sub 'VPC-${StudentID}' # Dynamically substitutes the StudentID parameter
+
+  # Subnet in Availability Zone 1 (us-west-2a) for fault tolerance
+  SubnetAZ1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LabVPC # Associates this subnet with LabVPC
+      CidrBlock: 10.0.1.0/24 # Allocates 256 IPv4 addresses (251 usable by AWS)
+      AvailabilityZone: us-west-2a
+      Tags:
+        - Key: Name
+          Value: !Sub 'VPC-${StudentID}-Subnet-AZ1'
+
+  # Subnet in Availability Zone 2 (us-west-2b) for multi-AZ redundancy
+  SubnetAZ2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LabVPC # Associates this subnet with LabVPC
+      CidrBlock: 10.0.2.0/24 # Allocates 256 IPv4 addresses (251 usable by AWS)
+      AvailabilityZone: us-west-2b
+      Tags:
+        - Key: Name
+          Value: !Sub 'VPC-${StudentID}-Subnet-AZ2'
+
+  # Subnet in Availability Zone 3 (us-west-2c) to complete three-AZ coverage
+  SubnetAZ3:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LabVPC # Associates this subnet with LabVPC
+      CidrBlock: 10.0.3.0/24 # Allocates 256 IPv4 addresses (251 usable by AWS)
+      AvailabilityZone: us-west-2c
+      Tags:
+        - Key: Name
+          Value: !Sub 'VPC-${StudentID}-Subnet-AZ3'
+
+# Stack outputs returned after deployment for verification and reference
+Outputs:
+  VpcId:
+    Description: ID of the created VPC
+    Value: !Ref LabVPC # Returns the generated AWS VPC ID
+  VpcName:
+    Description: Name tag assigned to the VPC
+    Value: !Sub 'VPC-${StudentID}' # Returns the formatted VPC name
+  SubnetIds:
+    Description: IDs of the subnets created across three Availability Zones
+    # Combines all three generated subnet IDs into a single comma-separated string
+    Value: !Join [', ', [!Ref SubnetAZ1, !Ref SubnetAZ2, !Ref SubnetAZ3]]
