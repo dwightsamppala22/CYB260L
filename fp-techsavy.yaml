@@ -1,0 +1,623 @@
+#TechSavvy Solutions - Three-Tier E-Commerce Infrastructure Template
+#Version 1.00001
+# 12/12/2026
+# Author: Dwight Samppala
+# Each section of this template will have sections defining its purpose, configuration, and dependencies.
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Automated CloudFormation template for TechSavvy Solutions e-commerce platform.
+  Creates a custom Multi-AZ VPC, public and private subnets, Internet and NAT
+  gateways, least-privilege Security Groups, optional IAM instance profile
+  attachment, Application Load Balancers, Auto Scaling Groups for Web and
+  Application tiers, and a Multi-AZ Amazon RDS MySQL database with automated backups.
+
+
+# PARAMETERS
+# Allows operators to customize environment naming, compute sizing, optional
+# pre-existing IAM profile attachment, and secure database credentials at deployment time.
+
+Parameters:
+  EnvironmentName:
+    Description: Prefix applied to resource Name tags for environment identification.
+    Type: String
+    Default: TechSavvyProd
+
+  InstanceType:
+    Description: EC2 instance type for both the Web and Application server tiers.
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t3.medium
+
+  LatestAmiId:
+    Description: Dynamically retrieves the latest Amazon Linux 2023 AMI ID via SSM Parameter Store.
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+  ExistingInstanceProfileName:
+    Description: Optional name of a pre-existing IAM Instance Profile in this lab account (leave blank if iam:CreateRole is restricted and no profile is provided).
+    Type: String
+    Default: ''
+
+  DBInstanceClass:
+    Description: Compute and memory capacity class for the Amazon RDS instance.
+    Type: String
+    Default: db.t3.micro
+    AllowedValues:
+      - db.t3.micro
+      - db.t3.small
+      - db.m5.large
+
+  DBUsername:
+    Description: Master administrator username for the RDS MySQL database.
+    Type: String
+    Default: techsavvyadmin
+    MinLength: 4
+    MaxLength: 16
+    AllowedPattern: '[a-zA-Z][a-zA-Z0-9]*'
+    ConstraintDescription: Must begin with a letter and contain only alphanumeric characters.
+
+  DBPassword:
+    Description: Master administrator password for the RDS MySQL database (minimum 8 characters).
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    MaxLength: 41
+    ConstraintDescription: Must be between 8 and 41 characters long.
+
+
+# CONDITIONS
+# Attaches an existing IAM Instance Profile to EC2 Launch Templates only when
+# a profile name is supplied, preventing unauthorized IAM API calls in sandbox accounts.
+Conditions:
+  HasInstanceProfile: !Not
+    - !Equals
+      - !Ref ExistingInstanceProfileName
+      - ''
+
+
+# RESOURCES
+# Defines every AWS networking, security, compute, scaling, and database asset.
+Resources:
+
+  # 1. VPC & INTERNET CONNECTIVITY
+  # Creates the isolated virtual network and attaches an Internet Gateway for
+  # public-facing traffic entering the e-commerce platform.
+  TechSavvyVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-VPC'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-IGW'
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref TechSavvyVPC
+
+  # 2. MULTI-AZ SUBNETS (PUBLIC, PRIVATE APPLICATION, AND PRIVATE DATABASE)
+  # Separates each application tier into distinct network segments across two
+  # Availability Zones for fault tolerance and defense-in-depth isolation.
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.0.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Public-Subnet-AZ1'
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.0.2.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Public-Subnet-AZ2'
+
+  PrivateAppSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.0.11.0/24
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Private-App-Subnet-AZ1'
+
+  PrivateAppSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.0.12.0/24
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Private-App-Subnet-AZ2'
+
+  PrivateDBSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.0.21.0/24
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Private-DB-Subnet-AZ1'
+
+  PrivateDBSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.0.22.0/24
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Private-DB-Subnet-AZ2'
+
+  # 3. NAT GATEWAY & ROUTE TABLES
+  # Routes public traffic through the Internet Gateway,
+  # Allows private app servers secure outbound internet access for patches via a NAT Gateway
+  # Keeps database subnets strictly isolated with local VPC routing only.
+  NatGatewayEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-NAT-GW'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Public-RT'
+
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet1
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet2
+
+  PrivateAppRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Private-App-RT'
+
+  DefaultPrivateAppRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateAppRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateAppSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateAppRouteTable
+      SubnetId: !Ref PrivateAppSubnet1
+
+  PrivateAppSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateAppRouteTable
+      SubnetId: !Ref PrivateAppSubnet2
+
+  PrivateDBRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Private-DB-RT'
+
+  PrivateDBSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateDBRouteTable
+      SubnetId: !Ref PrivateDBSubnet1
+
+  PrivateDBSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateDBRouteTable
+      SubnetId: !Ref PrivateDBSubnet2
+
+  # 4. SECURITY GROUPS (LEAST-PRIVILEGE TIER CHAINING)
+  # Enforces strict stateful firewall rules so traffic flows only along authorized paths: Internet -> Public ALB -> Web -> Internal ALB -> App -> RDS.
+  # SSH (port 22) is intentionally closed in favor of AWS Systems Manager.
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allows public HTTP and HTTPS traffic to the front-end Application Load Balancer.
+      VpcId: !Ref TechSavvyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: Allow public HTTP web traffic
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Allow public HTTPS web traffic for TLS termination
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Public-ALB-SG'
+
+  WebServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Restricts inbound HTTP traffic on web servers strictly to the Public ALB.
+      VpcId: !Ref TechSavvyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+          Description: Allow HTTP traffic only from the Public ALB
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Web-SG'
+
+  InternalAppALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Restricts inbound backend traffic on the Internal ALB strictly to the Web tier.
+      VpcId: !Ref TechSavvyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref WebServerSecurityGroup
+          Description: Allow API requests only from Web Servers
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Internal-App-ALB-SG'
+
+  AppServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Restricts inbound traffic on private App servers strictly to the Internal App ALB.
+      VpcId: !Ref TechSavvyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref InternalAppALBSecurityGroup
+          Description: Allow backend requests only from the Internal App ALB
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-App-SG'
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Restricts MySQL port 3306 access strictly to the Application Server tier.
+      VpcId: !Ref TechSavvyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref AppServerSecurityGroup
+          Description: Allow MySQL queries only from Application Servers
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-RDS-SG'
+
+  # 5. IAM ROLE & INSTANCE PROFILE (PRODUCTION DESIGN NOTE)
+  # In an unrestricted AWS account, an AWS::IAM::Role and AWS::IAM::InstanceProfile
+  # with AmazonSSMManagedInstanceCore and CloudWatchAgentServerPolicy are provisioned
+  # here for keyless administration and telemetry. Because the lab student user is
+  # restricted from iam:CreateRole, ExistingInstanceProfileName allows optional
+  # attachment of a pre-provisioned profile without failing stack creation.
+
+  # 6. ELASTIC LOAD BALANCERS (PUBLIC WEB ALB & INTERNAL APPLICATION ALB)
+  # Distributes incoming user traffic across Multi-AZ web servers and balances internal requests between the web tier and auto-scaled application servers.
+  # Note: In production, attach an ACM SSL/TLS certificate to an HTTPS (443) listener and redirect port 80 traffic to 443.
+  PublicWebALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Public-Web-ALB'
+
+  WebTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      Protocol: HTTP
+      Port: 80
+      TargetType: instance
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200'
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Web-TG'
+
+  WebHTTPListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref PublicWebALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref WebTargetGroup
+
+  InternalAppALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internal
+      Type: application
+      Subnets:
+        - !Ref PrivateAppSubnet1
+        - !Ref PrivateAppSubnet2
+      SecurityGroups:
+        - !Ref InternalAppALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Internal-App-ALB'
+
+  AppTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref TechSavvyVPC
+      Protocol: HTTP
+      Port: 8080
+      TargetType: instance
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200'
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-App-TG'
+
+  AppHTTPListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref InternalAppALB
+      Port: 8080
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref AppTargetGroup
+
+  # 7. WEB TIER LAUNCH TEMPLATE & AUTO SCALING GROUP
+  # Automatically launches and scales public-facing front-end web servers across two Availability Zones based on average CPU demand.
+  WebLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: !If
+          - HasInstanceProfile
+          - Name: !Ref ExistingInstanceProfileName
+          - !Ref 'AWS::NoValue'
+        SecurityGroupIds:
+          - !Ref WebServerSecurityGroup
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            dnf update -y
+            dnf install -y httpd
+            systemctl enable httpd
+            systemctl start httpd
+            cat <<EOF > /var/www/html/index.html
+            <html>
+              <head><title>TechSavvy Solutions E-Commerce</title></head>
+              <body>
+                <h1>TechSavvy Solutions Web Tier</h1>
+                <p>Environment: ${EnvironmentName}</p>
+              </body>
+            </html>
+            EOF
+
+  WebAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WebLaunchTemplate
+        Version: !GetAtt WebLaunchTemplate.LatestVersionNumber
+      MinSize: '2'
+      MaxSize: '6'
+      DesiredCapacity: '2'
+      TargetGroupARNs:
+        - !Ref WebTargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-Web-Server'
+          PropagateAtLaunch: true
+
+  WebScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref WebAutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 70.0
+
+  # 8. APPLICATION TIER LAUNCH TEMPLATE & AUTO SCALING GROUP
+  # Runs backend services inside private subnets across two Availability Zones.
+  # Scales independently from the web tier as processing demand fluctuates.
+  AppLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: !If
+          - HasInstanceProfile
+          - Name: !Ref ExistingInstanceProfileName
+          - !Ref 'AWS::NoValue'
+        SecurityGroupIds:
+          - !Ref AppServerSecurityGroup
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            dnf update -y
+            mkdir -p /opt/techsavvy-app
+            echo '{"status":"healthy","tier":"application","env":"${EnvironmentName}"}' > /opt/techsavvy-app/index.html
+            nohup python3 -m http.server 8080 --directory /opt/techsavvy-app >/var/log/techsavvy-app.log 2>&1 &
+
+  AppAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier:
+        - !Ref PrivateAppSubnet1
+        - !Ref PrivateAppSubnet2
+      LaunchTemplate:
+        LaunchTemplateId: !Ref AppLaunchTemplate
+        Version: !GetAtt AppLaunchTemplate.LatestVersionNumber
+      MinSize: '2'
+      MaxSize: '6'
+      DesiredCapacity: '2'
+      TargetGroupARNs:
+        - !Ref AppTargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-App-Server'
+          PropagateAtLaunch: true
+
+  AppScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AppAutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 70.0
+
+  # 9. DATABASE TIER (MULTI-AZ AMAZON RDS MYSQL)
+  # Provisions a managed relational database inside isolated private subnets
+  # with Multi-AZ synchronous replication, encryption at rest, and daily backups.
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private Multi-AZ subnet group for TechSavvy Solutions RDS database.
+      SubnetIds:
+        - !Ref PrivateDBSubnet1
+        - !Ref PrivateDBSubnet2
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-DB-Subnet-Group'
+
+  TechSavvyDatabase:
+    Type: AWS::RDS::DBInstance
+    # Note: Set to Delete for clean lab teardown; use Snapshot in production environments.
+    DeletionPolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub '${EnvironmentName}-rds-mysql'
+      DBInstanceClass: !Ref DBInstanceClass
+      Engine: mysql
+      AllocatedStorage: '20'
+      StorageType: gp2
+      DBName: techsavvydb
+      MasterUsername: !Ref DBUsername
+      MasterUserPassword: !Ref DBPassword
+      MultiAZ: true
+      PubliclyAccessible: false
+      StorageEncrypted: true
+      BackupRetentionPeriod: 7
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DatabaseSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-RDS-MySQL'
+
+# OUTPUTS
+# Exports key endpoint addresses and network IDs upon successful stack creation.
+Outputs:
+  VPCId:
+    Description: ID of the newly created TechSavvy Solutions VPC.
+    Value: !Ref TechSavvyVPC
+
+  PublicWebALBURL:
+    Description: Public HTTP URL to reach the TechSavvy Solutions front-end platform.
+    Value: !Sub 'http://${PublicWebALB.DNSName}'
+
+  InternalAppALBDNS:
+    Description: Internal DNS endpoint used by Web Servers to route traffic to Application Servers.
+    Value: !GetAtt InternalAppALB.DNSName
+
+  RDSEndpoint:
+    Description: Private DNS endpoint used by Application Servers to connect to Amazon RDS.
+    Value: !GetAtt TechSavvyDatabase.Endpoint.Address
