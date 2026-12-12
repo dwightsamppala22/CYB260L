@@ -1,6 +1,6 @@
-# Template made by Gemini for a working VPC
-# Version 1.0001: Changes made --> Gemini added comments explaining resources and more
-# Date 12/5/2026
+# Template for a working VPC with RDS
+# Version 1.0020: Added an RDS to the VPC template
+# Date 12/12/2026
 
 # CloudFormation template format version and high-level summary
 AWSTemplateFormatVersion: '2010-09-09'
@@ -58,6 +58,19 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub 'VPC-${StudentID}-Subnet-AZ3'
+
+  # Amazon RDS MySQL database instance attached to the lab VPC
+  RdsInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      VPCSecurityGroups:
+        - 158262 
+      AllocatedStorage: '5'
+      DBInstanceClass: db.t3.micro
+      DBInstanceIdentifier: playground-db
+      Engine: MySQL
+      MasterUsername: Admin
+      MasterUserPassword: CloudAcademy123!
 
 # Stack outputs returned after deployment for verification and reference
 Outputs:
